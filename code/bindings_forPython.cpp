@@ -147,7 +147,7 @@ void loadParametersOnPython(py::dict parameters) {
 				if (PT_Flash.contains("useGivenInitialK")) {
 					param.useGivenInitialK = PT_Flash["useGivenInitialK"].cast<bool>();
 				}
-				if (PT_Flash.contains("useGivenInitialK")) {
+				if (PT_Flash.contains("noTracing")) {
 					param.noTracing = PT_Flash["noTracing"].cast<bool>();
 				}
 			}
