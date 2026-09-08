@@ -118,6 +118,7 @@ void loadMoleculesOnCLI(const json& options, const json& parameters, const json&
 
     for (const auto& componentPath : componentPaths) {
         molecule newMolecule = loadNewMolecule(param, componentPath.template get<std::string>());
+        newMolecule.index = int(molecules.size());
         molecules.push_back(std::make_shared<molecule>(newMolecule));
     }
 
@@ -157,7 +158,8 @@ void loadCalculationsOnCLI(const json& calculationsOnCLI) {
                     thisMolecule->segments.SegmentTypeSigmaCorr[k],
                     thisMolecule->segments.SegmentTypeHBtype[k],
                     thisMolecule->segments.SegmentTypeAtomicNumber[k],
-                    thisMolecule->segments.SegmentTypeAreas[k][0]);
+                    thisMolecule->segments.SegmentTypeAreas[k][0],
+                    thisMolecule->index);
             }
 
             newCalculation.components.push_back(thisMolecule);
@@ -392,7 +394,7 @@ void loadCalculationsOnCLI(const json& calculationsOnCLI) {
         }
 
         newCalculation.number = (int)i;
-        finishCalculationInitiation(newCalculation);
+        finishCalculationInitiation(newCalculation, param);
         // the following std::move statement is very important as otherwise the Eigen::Map
         // are pointing to matrices deleted after exiting this function
         calculations.push_back(std::move(newCalculation));

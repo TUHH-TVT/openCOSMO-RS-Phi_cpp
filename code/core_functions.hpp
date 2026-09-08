@@ -891,7 +891,7 @@ calculation loadSubcalculation(std::vector<std::shared_ptr<molecule>> molecules,
     }
 
     newCalculation.originalConcentrations.~Map();
-    new (&newCalculation.originalConcentrations) Eigen::Map<Eigen::MatrixXd>(
+    new (&newCalculation.originalConcentrations) decltype(newCalculation.originalConcentrations)(
         newCalculation.concentrations_data.data(),
         int(newCalculation.originalNumberOfCalculations),
         numberOfComponents);

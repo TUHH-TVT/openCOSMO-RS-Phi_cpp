@@ -92,7 +92,8 @@ inline void performPhaseEquilibriumCalculations(parameters& param, calculation& 
 inline void preparePhaseEquilibriumCalculations(parameters& param, calculation& calc) {
 
     int numberOfOriginalComponents = int(calc.components.size()) - 1;
-    calc.overallConcentrations = calc.originalConcentrations.cast<double>();
+    if (param.sw_PT_Flash != 1 || calc.overallConcentrations.size() == 0)
+        calc.overallConcentrations = calc.originalConcentrations.cast<double>();
     calc.PartitionCoefficients = Eigen::MatrixXd(int(calc.originalConcentrations.rows()), numberOfOriginalComponents);
 
     if (calc.calculationType == "VL" || param.sw_excess == 1) {
@@ -461,7 +462,7 @@ std::vector<std::vector<Eigen::VectorXd>> samplingForVLE(std::vector<std::shared
     calculation calculationScheme = loadSubcalculation(components, { double(temperature + DeltaT) }, concentrationx1, pressureVector);
     int actualReferenceStateConcentrationIndex = calculationScheme.actualConcentrationIndices[calculationScheme.referenceStateCalculationIndices[0][0]]; // the reference state is the same for all calculations
     calculateSegmentConcentrations(calculationScheme, std::vector<int>{actualReferenceStateConcentrationIndex});
-    calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, 2);
+    calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, calculationScheme.components.size() - 1);
     calculationScheme.PartitionCoefficients.row(0) = startK;
     for (int i = 0; i < int(calculationScheme.components.size()) - 1; i++) {
         double value = calculationScheme.originalConcentrations(1, i) * calculationScheme.PartitionCoefficients(0, i);
@@ -1657,7 +1658,7 @@ inline void calculatePTFlash(calculation calc, int i_calculation, double Converg
 
             Eigen::VectorXd TargetPressureAccordingToRaoult = (calc.overallConcentrations * calc.SaturationPressures.transpose()).diagonal();
 
-            calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, 2);
+            calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, calculationScheme.components.size() - 1);
             for (int i = 0; i < int(calculationScheme.components.size()) - 1; i++) {
                 calculationScheme.PartitionCoefficients(0, i) = calc.SaturationPressures(i_calculation, i) / TargetPressureAccordingToRaoult(i_calculation);
                 calculationScheme.originalConcentrations(0, i) = calculationScheme.originalConcentrations(1, i) * calculationScheme.PartitionCoefficients(0, i);
@@ -1843,6 +1844,17 @@ inline void calculatePTFlash(calculation calc, int i_calculation, double Converg
     }
     else {
         calc.totalPressure(i_calculation) = 0.0;
+    }
+
+    // Populate requested caloric outputs at the accepted two-phase state.
+    // An absent phase is represented by a zero composition row.
+    if (param.sw_calculateResidualProperties == 1 &&
+        calc.totalPressure(i_calculation) > 0.0 &&
+        calc.totalPressure(i_calculation + numberOfCalculations) > 0.0 &&
+        !calc.originalConcentrations.row(i_calculation).isZero() &&
+        !calc.originalConcentrations.row(i_calculation + numberOfCalculations).isZero()) {
+        calculateEOS(param, calc, i_calculation, true, true);
+        calculateEOS(param, calc, i_calculation + numberOfCalculations, true, true);
     }
 }
 
