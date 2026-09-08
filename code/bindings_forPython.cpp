@@ -821,6 +821,7 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
 		if (reloadConcentrations == true) {
 			param.sw_reloadConcentrations = 1;
 			auto concentrations = py::array_t<double>(calculationsOnPython[i]["concentrations"]).unchecked<2>();
+			const int realComponents = calculations[calculationIndices[i]].originalConcentrations.cols();
 			for (int h = 0; h < calculations[calculationIndices[i]].originalNumberOfCalculations; h++) {
 
 				int j = calculations[calculationIndices[i]].actualConcentrationIndices[h];
@@ -829,7 +830,10 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
 
 				double tempSumOfConcentrations = 0;
 				for (int k = 0; k < calculations[calculationIndices[i]].components.size(); k++) {
-					double val = (double)concentrations(h, k);
+					// The Phi hole is internal; callers provide real-component columns only.
+					double val = k < realComponents ? (double)concentrations(h, k) : 0.0;
+					if (k < realComponents)
+						calculations[calculationIndices[i]].originalConcentrations(h, k) = val;
 					tempSumOfConcentrations += val;
 					calculations[calculationIndices[i]].concentrations[j][k] = val;
 				}
