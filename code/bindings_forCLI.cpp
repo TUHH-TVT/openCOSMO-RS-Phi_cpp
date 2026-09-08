@@ -394,7 +394,7 @@ void loadCalculationsOnCLI(const json& calculationsOnCLI) {
         }
 
         newCalculation.number = (int)i;
-        finishCalculationInitiation(newCalculation);
+        finishCalculationInitiation(newCalculation, param);
         // the following std::move statement is very important as otherwise the Eigen::Map
         // are pointing to matrices deleted after exiting this function
         calculations.push_back(std::move(newCalculation));
