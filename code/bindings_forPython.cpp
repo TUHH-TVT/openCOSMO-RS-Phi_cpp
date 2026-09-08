@@ -770,6 +770,9 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload = false
 			}
 		}
 	}
+	// Newly loaded calculations need the same first-evaluation preparation,
+	// including segment rescaling, even when replacing previously evaluated ones.
+	n_ex = 2;
 }
 
 py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, bool reloadConcentrations = false, bool reloadReferenceConcentrations = false) {
