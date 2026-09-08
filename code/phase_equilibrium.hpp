@@ -92,7 +92,8 @@ inline void performPhaseEquilibriumCalculations(parameters& param, calculation& 
 inline void preparePhaseEquilibriumCalculations(parameters& param, calculation& calc) {
 
     int numberOfOriginalComponents = int(calc.components.size()) - 1;
-    calc.overallConcentrations = calc.originalConcentrations.cast<double>();
+    if (param.sw_PT_Flash != 1 || calc.overallConcentrations.size() == 0)
+        calc.overallConcentrations = calc.originalConcentrations.cast<double>();
     calc.PartitionCoefficients = Eigen::MatrixXd(int(calc.originalConcentrations.rows()), numberOfOriginalComponents);
 
     if (calc.calculationType == "VL" || param.sw_excess == 1) {

@@ -56,6 +56,29 @@ namespace {
             return normalizedArray<double>(dict, key, {rows, 1});
     }
 
+    void setOverallFeed(calculation& calc, const py::array_t<double>& feed) {
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> values(
+            feed.data(), feed.shape(0), feed.shape(1));
+        if (!values.array().isFinite().all() || (values.array() < 0.0).any() ||
+            ((values.rowwise().sum().array() - 1.0).abs() > MAX_CONCENTRATION_DIFF_FROM_ZERO).any())
+            throw py::value_error("overall_concentrations must be finite, nonnegative and sum to one");
+        calc.overallConcentrations.resize(2 * values.rows(), values.cols());
+        calc.overallConcentrations.topRows(values.rows()) = values;
+        calc.overallConcentrations.bottomRows(values.rows()) = values;
+    }
+
+    py::array_t<double> normalizedFeed(py::dict input, py::dict buffers,
+                                       const std::vector<py::ssize_t>& shape) {
+        auto feed = normalizedArray<double>(input, "overall_concentrations", shape);
+        // Own a separate feed array even when the caller supplied a phase-output
+        // view. Reuse that canonical array on subsequent in-place updates.
+        if (!buffers.contains("overall_concentrations") || !feed.is(buffers["overall_concentrations"])) {
+            feed = feed.attr("copy")().cast<py::array_t<double>>();
+            input["overall_concentrations"] = feed;
+        }
+        return feed;
+    }
+
     py::dict normalizeCalculationBuffers(py::dict dict, int components) {
         py::dict buffers;
         auto normalize = [&](const char* key, const std::vector<py::ssize_t>& shape) {
@@ -102,6 +125,8 @@ namespace {
                 buffers["critical_T"] = normalizedVector(dict, "critical_T", rows);
                 normalize("critical_x", {rows, components});
             }
+            if (param.sw_PT_Flash == 1 && dict.contains("overall_concentrations"))
+                buffers["overall_concentrations"] = normalizedFeed(dict, buffers, {rows / 2, components});
         }
         return buffers;
     }
@@ -774,6 +799,12 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload, Python
 		
 		
 		
+		if (param.sw_phi == 1 && param.sw_PT_Flash == 1) {
+			// Preserve the initial feed even when later calls reuse phase outputs.
+			newCalculation.overallConcentrations = newCalculation.originalConcentrations;
+			if (calculationDict.contains("overall_concentrations"))
+				setOverallFeed(newCalculation, py::array_t<double>(calculationDict["overall_concentrations"]));
+		}
 		calculations.push_back(newCalculation);
 
 		// Creating subcalculations (reference state / pure component calculations needed when calculating phase equilibrium properties)
@@ -862,14 +893,9 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload, Python
 
 py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, bool reloadConcentrations, bool reloadReferenceConcentrations, PythonBufferOwners& owners) {
 
-	n_ex += 1;
-
-	if (n_ex < 3) {
+	if (n_ex < 2) {
 		throw std::runtime_error("Before trying to run a calculation please first execute initiate and loadMolecules");
 	}
-#ifdef MEASURE_TIME
-	startCalculationMeasurement();
-#endif
 
 	py::gil_scoped_acquire acquire;
 
@@ -877,7 +903,23 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
         const int index = item["index"].cast<int>();
         if (index < 0 || index >= int(calculations.size()) || index >= int(owners.calculation_buffers.size()))
             throw py::value_error("Unknown calculation index; call loadCalculations first");
+        if (param.sw_phi == 1 && param.sw_PT_Flash == 1) {
+            py::dict input = py::reinterpret_borrow<py::dict>(item);
+            py::dict buffers = owners.calculation_buffers[index];
+            py::dict source = input.contains("overall_concentrations") ? input : buffers;
+            if (source.contains("overall_concentrations")) {
+                auto feed = normalizedFeed(source, buffers,
+                    {py::ssize_t(calculations[index].originalNumberOfCalculations / 2),
+                     calculations[index].originalConcentrations.cols()});
+                setOverallFeed(calculations[index], feed);
+                buffers["overall_concentrations"] = feed;
+            }
+        }
     }
+	n_ex += 1;
+#ifdef MEASURE_TIME
+	startCalculationMeasurement();
+#endif
 	loadParametersOnPython(parameters);
 
 	if (param.sw_alwaysReloadSigmaProfiles == 1 && n_ex > 3) {
@@ -1035,6 +1077,11 @@ PYBIND11_MODULE(openCOSMORS, m) {
         (reference-state identifiers to int32), retained until reload/reset,
         and returned with their original dimensions. Converted arrays replace
         the corresponding entries in the supplied calculation dictionaries.
+        PT flashes use overall_concentrations (one row per state point) as feed.
+        A supplied feed is copied into an independent array in the dictionary;
+        use that returned array for subsequent in-place feed updates.
+        If omitted, the initial vapor-row concentrations supply the feed.
+        Phase output rows do not replace this feed on subsequent calls.
     )pbdoc");
 
 	m.def("calculate", [owners](py::dict parameters, py::list calculations, bool reloadConcentrations, bool reloadReferenceConcentrations) {
@@ -1042,6 +1089,7 @@ PYBIND11_MODULE(openCOSMORS, m) {
     }, py::arg("parameters"), py::arg("calculationsOnPython"), py::arg("reloadConcentrations") = false, py::arg("reloadReferenceConcentrations") = false, py::return_value_policy::reference, R"pbdoc(
         Calculates the complete list of calculations with the provided set of parameters.
 		These calculations should have been loaded with loadCalculations prior to executing calculate, otherwise this will produce an error.
+        Supply or mutate overall_concentrations to change a PT-flash feed.
     )pbdoc");
 
 
