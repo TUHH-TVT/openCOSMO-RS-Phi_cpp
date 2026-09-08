@@ -694,7 +694,9 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload = false
 		// Creating subcalculations (reference state / pure component calculations needed when calculating phase equilibrium properties)
 		if (param.sw_phi == 1 && numberOfComponents > 1) {
 
-			if (calculations[i].calculationType == "VL" || param.sw_excess == 1) {
+			if (param.sw_excess == 1 || (calculations[i].calculationType == "VL" &&
+				(param.sw_Pdew || param.sw_Pbub || param.sw_PT_Flash || param.sw_Tdew || param.sw_Tbub ||
+				 param.sw_criticalPoint || param.sw_criticalPoint_specifiedx || param.sw_azeotropicPoint))) {
 
 				if (param.sw_Pdew == 1 || param.sw_Pbub == 1 || param.sw_PT_Flash == 1 || param.sw_criticalPoint == 1 || param.sw_criticalPoint_specifiedx == 1 || param.sw_azeotropicPoint == 1 || param.sw_excess == 1) {
 					calculations[i].uniqueTemperatures = calculations[i].temperatures;
