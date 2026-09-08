@@ -1844,6 +1844,17 @@ inline void calculatePTFlash(calculation calc, int i_calculation, double Converg
     else {
         calc.totalPressure(i_calculation) = 0.0;
     }
+
+    // Populate requested caloric outputs at the accepted two-phase state.
+    // An absent phase is represented by a zero composition row.
+    if (param.sw_calculateResidualProperties == 1 &&
+        calc.totalPressure(i_calculation) > 0.0 &&
+        calc.totalPressure(i_calculation + numberOfCalculations) > 0.0 &&
+        !calc.originalConcentrations.row(i_calculation).isZero() &&
+        !calc.originalConcentrations.row(i_calculation + numberOfCalculations).isZero()) {
+        calculateEOS(param, calc, i_calculation, true, true);
+        calculateEOS(param, calc, i_calculation + numberOfCalculations, true, true);
+    }
 }
 
 
