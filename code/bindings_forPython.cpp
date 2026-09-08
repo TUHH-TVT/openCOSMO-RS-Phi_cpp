@@ -26,6 +26,86 @@ void displayTimeOnPython(std::string message, unsigned long durationInMicrosecon
 
 namespace {
 
+    // Eigen::Map does not own its buffers. Each Python entry point shares this
+    // owner, whose lifetime is tied to the module's bound functions.
+    struct PythonBufferOwners {
+        py::array pure_parameters;
+        std::vector<py::dict> calculation_buffers;
+    };
+
+    template <typename T>
+    py::array_t<T> normalizedArray(py::dict dict, const char* key,
+                                  const std::vector<py::ssize_t>& shape) {
+        auto array = py::array_t<T, py::array::c_style | py::array::forcecast>::ensure(dict[key]);
+        if (!array || array.ndim() != int(shape.size()))
+            throw py::value_error(std::string(key) + " has the wrong number of dimensions");
+        for (size_t i = 0; i < shape.size(); ++i)
+            if (shape[i] >= 0 && array.shape(i) != shape[i])
+                throw py::value_error(std::string(key) + " has the wrong shape");
+        if (!array.writeable())
+            array = array.attr("copy")().template cast<decltype(array)>();
+        dict[key] = array;
+        return array;
+    }
+
+    py::array_t<double> normalizedVector(py::dict dict, const char* key, py::ssize_t rows) {
+        auto array = py::array::ensure(dict[key]);
+        if (array && array.ndim() == 1)
+            return normalizedArray<double>(dict, key, {rows});
+        else
+            return normalizedArray<double>(dict, key, {rows, 1});
+    }
+
+    py::dict normalizeCalculationBuffers(py::dict dict, int components) {
+        py::dict buffers;
+        auto normalize = [&](const char* key, const std::vector<py::ssize_t>& shape) {
+            auto array = normalizedArray<double>(dict, key, shape);
+            buffers[key] = array;
+            return array;
+        };
+        auto concentrations = normalize("concentrations", {-1, components});
+        const py::ssize_t rows = concentrations.shape(0);
+        if (rows == 0 || rows > std::numeric_limits<unsigned short>::max())
+            throw py::value_error("concentrations must have a nonempty supported row count");
+        if (param.sw_phi == 1 && rows % 2 != 0)
+            throw py::value_error("Both phases must be provided as concentration rows");
+        normalize("temperatures", {rows});
+        auto referenceTypes = normalizedArray<int>(dict, "reference_state_types", {rows});
+        buffers["reference_state_types"] = referenceTypes;
+        auto referenceConcentrations = normalize("reference_state_concentrations", {rows, -1});
+        const int surfaceComponents = components + (param.sw_phi == 1);
+        for (py::ssize_t row = 0; row < rows; ++row)
+            if (referenceTypes.at(row) == 2 && referenceConcentrations.shape(1) != surfaceComponents)
+                throw py::value_error("reference_state_concentrations has the wrong component count");
+        for (const char* key : {"ln_gamma_x_SR_combinatorial_calc", "ln_gamma_x_SR_residual_calc", "ln_gamma_x_SR_calc"})
+            normalize(key, {rows, surfaceComponents});
+        if (param.useGivenInitialK)
+            normalize("partition_coefficients", {rows, components});
+        if (dict.contains("dGsolv"))
+            normalize("dGsolv", {rows, 1});
+        if (param.sw_calculateContactStatisticsAndAdditionalProperties > 0) {
+            normalize("contact_statistics", {rows, components, components});
+            normalize("average_surface_energies", {rows, param.numberOfPartialInteractionMatrices + 1, components, components});
+            if (param.sw_calculateContactStatisticsAndAdditionalProperties == 2)
+                normalize("partial_molar_energies", {rows, param.numberOfPartialInteractionMatrices + 1, components});
+        }
+        if (param.sw_phi == 1) {
+            for (const char* key : {"molar_volumes", "total_pressure", "target_pressure", "attractive_pressure", "repulsive_pressure", "hres", "cpres"})
+                buffers[key] = normalizedVector(dict, key, rows);
+            for (const char* key : {"ln_phi", "ln_phi_attractive", "ln_phi_repulsive"})
+                normalize(key, {rows, components});
+            if (param.sw_excess == 1)
+                for (const char* key : {"gE", "hE", "cpE", "gM", "hM", "cpM"})
+                    buffers[key] = normalizedVector(dict, key, rows);
+            if (param.sw_criticalPoint == 1 || param.sw_azeotropicPoint == 1 || param.sw_criticalPoint_specifiedx == 1) {
+                buffers["critical_P"] = normalizedVector(dict, "critical_P", rows);
+                buffers["critical_T"] = normalizedVector(dict, "critical_T", rows);
+                normalize("critical_x", {rows, components});
+            }
+        }
+        return buffers;
+    }
+
 	std::vector<std::vector<double>>
 		list_to_vector_of_vectors(const py::handle& obj)
 	{
@@ -60,11 +140,13 @@ namespace {
 }
 
 
-void initializeOnPython() {
+void initializeOnPython(PythonBufferOwners& owners) {
 	display = displayOnPython;
 	displayTime = displayTimeOnPython;
 
     initialize(param);
+    owners.calculation_buffers.clear();
+    owners.pure_parameters = py::array();
 }
 
 void loadParametersOnPython(py::dict parameters) {
@@ -200,13 +282,13 @@ void loadParametersOnPython(py::dict parameters) {
 
 }
 
-void loadMoleculesOnPython(py::dict options, py::dict parameters, py::list componentPaths) {
+void loadMoleculesOnPython(py::dict options, py::dict parameters, py::list componentPaths, PythonBufferOwners& owners) {
 
 	py::gil_scoped_acquire acquire;
 
 	// if uninitialized
 	if (n_ex == -1) {
-		initializeOnPython();
+		initializeOnPython(owners);
 	}
 
 	n_ex += 1;
@@ -272,7 +354,8 @@ void loadMoleculesOnPython(py::dict options, py::dict parameters, py::list compo
 		molecules.push_back(std::make_shared<molecule>(holeMolecule));
 
 		if (parameters.contains("pure_component_parameters")) {
-			py::array_t<double> tempArray = py::array_t<double>(parameters["pure_component_parameters"]);
+			py::array_t<double> tempArray = normalizedArray<double>(parameters, "pure_component_parameters", {py::ssize_t(componentPaths.size()), 4});
+            owners.pure_parameters = tempArray;
 			if (tempArray.size() > 0) {
 
 				new (&param.phi_param) Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(tempArray.mutable_data(),
@@ -290,7 +373,7 @@ void loadMoleculesOnPython(py::dict options, py::dict parameters, py::list compo
 
 }
 
-void loadCalculationsOnPython(py::list calculationsOnPython, bool reload = false) {
+void loadCalculationsOnPython(py::list calculationsOnPython, bool reload, PythonBufferOwners& owners) {
 
 	py::gil_scoped_acquire acquire;
 
@@ -298,6 +381,7 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload = false
 
 	if (reload) {
 		initialize(param, false, false, true, false);
+        owners.calculation_buffers.clear();
 	}
 	else {
 		if (n_ex != 2) {
@@ -324,6 +408,7 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload = false
 		// array of component indices
  		py::list componentList = calculationDict["component_indices"];
 		int numberOfComponents = int(componentList.size());
+        owners.calculation_buffers.push_back(normalizeCalculationBuffers(calculationDict, numberOfComponents));
 
 		numberOfComponentsToLoadSegmentsOf = numberOfComponents;
 		subcalculations.reserve(numberOfComponents*numCalcs + 10);
@@ -775,7 +860,7 @@ void loadCalculationsOnPython(py::list calculationsOnPython, bool reload = false
 	n_ex = 2;
 }
 
-py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, bool reloadConcentrations = false, bool reloadReferenceConcentrations = false) {
+py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, bool reloadConcentrations, bool reloadReferenceConcentrations, PythonBufferOwners& owners) {
 
 	n_ex += 1;
 
@@ -788,6 +873,11 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
 
 	py::gil_scoped_acquire acquire;
 
+    for (auto item : calculationsOnPython) {
+        const int index = item["index"].cast<int>();
+        if (index < 0 || index >= int(calculations.size()) || index >= int(owners.calculation_buffers.size()))
+            throw py::value_error("Unknown calculation index; call loadCalculations first");
+    }
 	loadParametersOnPython(parameters);
 
 	if (param.sw_alwaysReloadSigmaProfiles == 1 && n_ex > 3) {
@@ -820,8 +910,11 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
 
 		if (reloadConcentrations == true) {
 			param.sw_reloadConcentrations = 1;
-			auto concentrations = py::array_t<double>(calculationsOnPython[i]["concentrations"]).unchecked<2>();
+			py::dict input = calculationsOnPython[i];
 			const int realComponents = calculations[calculationIndices[i]].originalConcentrations.cols();
+			auto concentrationArray = normalizedArray<double>(input, "concentrations",
+				{py::ssize_t(calculations[calculationIndices[i]].originalNumberOfCalculations), realComponents});
+			auto concentrations = concentrationArray.unchecked<2>();
 			for (int h = 0; h < calculations[calculationIndices[i]].originalNumberOfCalculations; h++) {
 
 				int j = calculations[calculationIndices[i]].actualConcentrationIndices[h];
@@ -845,8 +938,13 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
 		}
 		if (reloadReferenceConcentrations == true) {
 			param.sw_reloadReferenceConcentrations = 1;
-			auto referenceStateTypes = py::array_t<int>(calculationsOnPython[i]["reference_state_types"]).unchecked<1>();
-			auto referenceStateConcentrations = py::array_t<double>(calculationsOnPython[i]["reference_state_concentrations"]).unchecked<2>();
+			py::dict input = calculationsOnPython[i];
+            const int rows = calculations[calculationIndices[i]].originalNumberOfCalculations;
+            auto referenceTypesArray = normalizedArray<int>(input, "reference_state_types", {rows});
+            auto referenceConcentrationsArray = normalizedArray<double>(input, "reference_state_concentrations",
+                {rows, py::ssize_t(calculations[calculationIndices[i]].components.size())});
+            auto referenceStateTypes = referenceTypesArray.unchecked<1>();
+            auto referenceStateConcentrations = referenceConcentrationsArray.unchecked<2>();
 
 
 			for (int j = 0; j < (size_t)referenceStateConcentrations.shape(0); j++) {
@@ -875,23 +973,21 @@ py::list calculateOnPython(py::dict parameters, py::list calculationsOnPython, b
 					throw std::runtime_error("A concentration does not add up to unity.");
 				}
 			}
+            py::dict buffers = owners.calculation_buffers[calculationIndices[i]];
+            buffers["reference_state_types"] = referenceTypesArray;
+            buffers["reference_state_concentrations"] = referenceConcentrationsArray;
 		}
 	}
 	calculate(calculationIndices);
-	if (param.sw_criticalPoint != 1 && param.sw_azeotropicPoint != 1 && param.sw_criticalPoint_specifiedx != 1) {
-		for (int i = 0; i < int(calculations.size()); i++) {
-			if (calculationsOnPython[i].contains("type")) {
-				for (int m = 0; m < calculations[i].originalConcentrations.rows(); m++) {
-					for (int n = 0; n < calculations[i].components.size() - 1; n++) {
-						auto concentrations = calculations[i].originalConcentrations;
-						calculationsOnPython[i]["concentrations"] = py::array(concentrations.size(), concentrations.data());
-					}
-				}
-			}
+    // Preserve the original 2-D arrays and their ownership instead of replacing
+    // concentrations by an unshaped copy and abandoning the mapped storage.
+    for (auto item : calculationsOnPython) {
+        py::dict output = py::reinterpret_borrow<py::dict>(item);
+        const int index = output["index"].cast<int>();
+        for (auto entry : owners.calculation_buffers[index])
+            output[entry.first] = entry.second;
+    }
 
-		}
-	}
-	
 
 #ifdef MEASURE_TIME
 	stopCalculationMeasurement();
@@ -918,21 +1014,32 @@ PYBIND11_MODULE(openCOSMORS, m) {
            initialize
     )pbdoc";
 
-	m.def("initialize", &initializeOnPython, R"pbdoc(
+	auto owners = std::make_shared<PythonBufferOwners>();
+    m.def("initialize", [owners]() { initializeOnPython(*owners); }, R"pbdoc(
         Sets the stage to start running the module again.
     )pbdoc");
 
-	m.def("loadMolecules", &loadMoleculesOnPython, R"pbdoc(
+	m.def("loadMolecules", [owners](py::dict options, py::dict parameters, py::list components) {
+        loadMoleculesOnPython(options, parameters, components, *owners);
+    }, R"pbdoc(
         Loads all the sigma profiles of the molecules.
 		This needs to be called before calling loadCalculations.
     )pbdoc");
 
-	m.def("loadCalculations", &loadCalculationsOnPython, py::arg("calculationsOnPython"), py::arg("reload") = false, R"pbdoc(
+	m.def("loadCalculations", [owners](py::list calculations, bool reload) {
+        loadCalculationsOnPython(calculations, reload, *owners);
+    }, py::arg("calculationsOnPython"), py::arg("reload") = false, R"pbdoc(
         Loads all calculations.
 		This needs to be called before calling calculate.
+        Numeric buffers are normalized to writable C-contiguous float64 arrays
+        (reference-state identifiers to int32), retained until reload/reset,
+        and returned with their original dimensions. Converted arrays replace
+        the corresponding entries in the supplied calculation dictionaries.
     )pbdoc");
 
-	m.def("calculate", &calculateOnPython, py::arg("parameters"), py::arg("calculationsOnPython"), py::arg("reloadConcentrations") = false, py::arg("reloadReferenceConcentrations") = false, py::return_value_policy::reference, R"pbdoc(
+	m.def("calculate", [owners](py::dict parameters, py::list calculations, bool reloadConcentrations, bool reloadReferenceConcentrations) {
+        return calculateOnPython(parameters, calculations, reloadConcentrations, reloadReferenceConcentrations, *owners);
+    }, py::arg("parameters"), py::arg("calculationsOnPython"), py::arg("reloadConcentrations") = false, py::arg("reloadReferenceConcentrations") = false, py::return_value_policy::reference, R"pbdoc(
         Calculates the complete list of calculations with the provided set of parameters.
 		These calculations should have been loaded with loadCalculations prior to executing calculate, otherwise this will produce an error.
     )pbdoc");
