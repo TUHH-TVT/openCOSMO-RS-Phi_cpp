@@ -461,7 +461,7 @@ std::vector<std::vector<Eigen::VectorXd>> samplingForVLE(std::vector<std::shared
     calculation calculationScheme = loadSubcalculation(components, { double(temperature + DeltaT) }, concentrationx1, pressureVector);
     int actualReferenceStateConcentrationIndex = calculationScheme.actualConcentrationIndices[calculationScheme.referenceStateCalculationIndices[0][0]]; // the reference state is the same for all calculations
     calculateSegmentConcentrations(calculationScheme, std::vector<int>{actualReferenceStateConcentrationIndex});
-    calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, 2);
+    calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, calculationScheme.components.size() - 1);
     calculationScheme.PartitionCoefficients.row(0) = startK;
     for (int i = 0; i < int(calculationScheme.components.size()) - 1; i++) {
         double value = calculationScheme.originalConcentrations(1, i) * calculationScheme.PartitionCoefficients(0, i);
@@ -1657,7 +1657,7 @@ inline void calculatePTFlash(calculation calc, int i_calculation, double Converg
 
             Eigen::VectorXd TargetPressureAccordingToRaoult = (calc.overallConcentrations * calc.SaturationPressures.transpose()).diagonal();
 
-            calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, 2);
+            calculationScheme.PartitionCoefficients = Eigen::MatrixXd::Zero(2, calculationScheme.components.size() - 1);
             for (int i = 0; i < int(calculationScheme.components.size()) - 1; i++) {
                 calculationScheme.PartitionCoefficients(0, i) = calc.SaturationPressures(i_calculation, i) / TargetPressureAccordingToRaoult(i_calculation);
                 calculationScheme.originalConcentrations(0, i) = calculationScheme.originalConcentrations(1, i) * calculationScheme.PartitionCoefficients(0, i);
